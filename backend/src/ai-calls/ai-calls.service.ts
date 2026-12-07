@@ -24,6 +24,9 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { CallLog } from '../calls/call-log.entity';
 import { User } from '../users/user.entity';
+import { ComposeSmsDto } from './dto/compose-sms.dto';
+import { CallLimitsService } from '../calls/call-limits.service';
+import { SupportLineService } from '../calls/support-line.service';
 import { DispatchAiCallDto } from './dto/dispatch-ai-call.dto';
 
 /**
@@ -45,6 +48,8 @@ export class AiCallsService {
 
   constructor(
     private readonly dncService: DncService,
+    private readonly limits: CallLimitsService,
+    private readonly supportLine: SupportLineService,
     private readonly notifications: NotificationsService,
     @InjectRepository(CallLog)
     private readonly callLogsRepo: Repository<CallLog>,
@@ -73,6 +78,11 @@ export class AiCallsService {
 
     const region = dto.region ?? guessRegion(number) ?? this.soleRegion(user);
     const trunk = region ? REGION_TRUNKS[region] : undefined;
+    if (region) {
+      // Enforced here, where the server itself places the call — an AI call
+      // costs money whether or not anyone is watching the counter.
+      await this.limits.assertAllowed(user, region, 'ai');
+    }
     if (!region || !trunk) {
       throw new BadRequestException(
         'AI calling works for USA and UAE numbers. Use +1… or a UAE format ' +
@@ -205,6 +215,11 @@ export class AiCallsService {
       return { received: true };
     }
 
+    // Inbound support calls answered by the AI operator have their own flow.
+    if (log.metadata?.support) {
+      return this.supportLine.handlePlatformEvent(log, payload);
+    }
+
     if (payload.event === 'call.answered') {
       await this.callLogsRepo.update(log.id, { status: CallStatus.ANSWERED });
       // Tell the owning recruiter their AI call is live, so they can jump in
@@ -335,6 +350,111 @@ export class AiCallsService {
     }
   }
 
+  /**
+   * Draft one SMS from a recruiter's rough brief.
+   *
+   * Capped to a single segment: the sender appends the opt-out line, and a
+   * message that splits is billed twice and can arrive out of order.
+   */
+  async compose(dto: ComposeSmsDto): Promise<{ text: string; characters: number }> {
+    const res = await this.platformFetch(
+      'POST',
+      '/v1/compose',
+      JSON.stringify({
+        context: dto.context,
+        contact_name: dto.contactName,
+        company: dto.companyName,
+        max_chars: dto.maxChars ?? 140,
+      }),
+      { 'Content-Type': 'application/json' },
+    );
+    if (!res.ok) {
+      throw new ServiceUnavailableException(
+        `Could not draft the message (${res.status}).`,
+      );
+    }
+    return res.json();
+  }
+
+  /** Voices that can be assigned to an AI agent — stock plus clones. */
+  async voices(): Promise<{ id: string; name: string }[]> {
+    const res = await this.platformFetch('GET', '/v1/voices');
+    if (!res.ok) {
+      throw new ServiceUnavailableException(`Could not list voices (${res.status}).`);
+    }
+    return res.json();
+  }
+
+  /**
+   * Clone a voice from an uploaded sample. The caller must hold the rights to
+   * the voice — consent is the operator's responsibility, not the platform's.
+   */
+  async cloneVoice(
+    name: string,
+    file: { buffer: Buffer; originalname?: string; mimetype?: string },
+    provider: string,
+  ): Promise<{ voice_id: string; name: string; provider: string }> {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('provider', provider);
+    form.append(
+      'audio',
+      new Blob([new Uint8Array(file.buffer)], {
+        type: file.mimetype || 'audio/mpeg',
+      }),
+      file.originalname || 'sample.mp3',
+    );
+    const res = await this.platformFetch('POST', '/v1/voices/clone', form);
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new ServiceUnavailableException(
+        `Voice cloning failed (${res.status}): ${detail.slice(0, 200)}`,
+      );
+    }
+    return res.json();
+  }
+
+  /**
+   * An accent variant of a cloned voice: same person's timbre, different
+   * English dialect. Cheaper and faster than recording the voice again.
+   */
+  async localizeVoice(
+    voiceId: string,
+    name: string,
+    dialect: string,
+    gender: string,
+  ): Promise<{ voice_id: string; name: string; dialect: string }> {
+    const form = new URLSearchParams({
+      voice_id: voiceId,
+      name,
+      dialect,
+      gender,
+    });
+    const res = await this.platformFetch('POST', '/v1/voices/localize', form, {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new ServiceUnavailableException(
+        `Could not create the accent variant (${res.status}): ${detail.slice(0, 200)}`,
+      );
+    }
+    return res.json();
+  }
+
+  /** Speak a line in a voice so it can be judged before being assigned. */
+  async previewVoice(voiceId: string, text?: string): Promise<Buffer> {
+    const form = new URLSearchParams({ voice_id: voiceId });
+    if (text) form.set('text', text);
+    const res = await this.platformFetch('POST', '/v1/voices/preview', form, {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    });
+    if (!res.ok) {
+      throw new ServiceUnavailableException(`Could not preview that voice (${res.status}).`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   private async findByPlatformId(platformCallId: string): Promise<CallLog | null> {
     return this.callLogsRepo
       .createQueryBuilder('log')
@@ -345,12 +465,13 @@ export class AiCallsService {
   private async platformFetch(
     method: string,
     path: string,
-    body?: URLSearchParams,
+    body?: URLSearchParams | FormData | string,
+    extraHeaders: Record<string, string> = {},
   ): Promise<Response> {
     try {
       return await fetch(`${this.platformUrl}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${this.platformKey}` },
+        headers: { Authorization: `Bearer ${this.platformKey}`, ...extraHeaders },
         body,
       });
     } catch {

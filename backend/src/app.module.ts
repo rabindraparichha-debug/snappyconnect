@@ -17,6 +17,8 @@ import { ProvidersModule } from './providers/providers.module';
 import { SeedModule } from './seed/seed.module';
 import { SettingsModule } from './settings/settings.module';
 import { SmsModule } from './sms/sms.module';
+import { VoicemailsModule } from './voicemails/voicemails.module';
+import { VoiceRequestsModule } from './voice-requests/voice-requests.module';
 import { ActivityModule } from './activity/activity.module';
 import { ScheduledCallsModule } from './scheduled-calls/scheduled-calls.module';
 import { ScriptsModule } from './scripts/scripts.module';
@@ -25,11 +27,14 @@ import { AiCallsModule } from './ai-calls/ai-calls.module';
 import { AuditModule } from './audit/audit.module';
 import { ContactListsModule } from './contact-lists/contact-lists.module';
 import { DncModule } from './dnc/dnc.module';
+import { UniverseModule } from './universe/universe.module';
 import { UsersModule } from './users/users.module';
+import { KeysVaultModule } from './keys-vault/keys-vault.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    KeysVaultModule,
     // Blanket limit for the API. Individual routes tighten this with
     // @Throttle (login) or opt out with @SkipThrottle (provider webhooks).
     ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 300 }]),
@@ -54,6 +59,8 @@ import { UsersModule } from './users/users.module';
     ProvidersModule,
     CallsModule,
     SmsModule,
+    VoicemailsModule,
+    VoiceRequestsModule,
     DashboardModule,
     NotificationsModule,
     ActivityModule,
@@ -64,6 +71,7 @@ import { UsersModule } from './users/users.module';
     AiCallsModule,
     ContactListsModule,
     DncModule,
+    UniverseModule,
     SeedModule,
   ],
   controllers: [AppController],

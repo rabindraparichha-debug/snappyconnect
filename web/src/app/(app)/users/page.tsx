@@ -54,10 +54,12 @@ export default function UsersPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<User | null>(null);
+  const [limitsFor, setLimitsFor] = useState<User | null>(null);
   const [form, setForm] = useState<UserForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [provisioning, setProvisioning] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -107,6 +109,7 @@ export default function UsersPage() {
       weeklyCallTarget: user.weeklyCallTarget ? String(user.weeklyCallTarget) : '',
     });
     setFormError(null);
+    setShowAdvanced(false);
     setModalOpen(true);
   }
 
@@ -127,13 +130,11 @@ export default function UsersPage() {
     if (form.ivrDigit.trim()) {
       providerConfig.ivrDigit = form.ivrDigit.trim();
     }
-    if (form.provider === 'grandstream' && form.grandstreamExtension) {
+    if (form.grandstreamExtension.trim()) {
       providerConfig.extension = form.grandstreamExtension.trim();
     }
-    if (form.provider === 'asterisk') {
-      if (form.sipUsername) providerConfig.sipUsername = form.sipUsername.trim();
-      if (form.sipPassword) providerConfig.sipPassword = form.sipPassword.trim();
-    }
+    if (form.sipUsername.trim()) providerConfig.sipUsername = form.sipUsername.trim();
+    if (form.sipPassword.trim()) providerConfig.sipPassword = form.sipPassword.trim();
 
     const body: Record<string, unknown> = {
       name: form.name,
@@ -358,6 +359,13 @@ export default function UsersPage() {
                         <Button
                           variant="ghost"
                           className="!px-2 !py-1"
+                          onClick={() => setLimitsFor(user)}
+                        >
+                          Limits
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          className="!px-2 !py-1"
                           onClick={() => toggleStatus(user)}
                           disabled={user.id === me?.id}
                         >
@@ -440,45 +448,11 @@ export default function UsersPage() {
               <option value="admin">Admin</option>
             </Select>
           </div>
-          <div>
-            <Label>Calling Provider</Label>
-            <Select
-              value={form.provider}
-              onChange={(e) => setForm({ ...form, provider: e.target.value as UserForm['provider'] })}
-            >
-              <option value="">Unassigned</option>
-              <option value="telnyx">Telnyx (USA)</option>
-              <option value="grandstream">Grandstream PBX (UAE)</option>
-              <option value="native_dialer">Native Dialer (India)</option>
-              <option value="asterisk">In-App SIP (UAE)</option>
-            </Select>
-          </div>
-          {(form.provider === 'telnyx' || form.regions.includes('usa')) && (
-            <>
-              <div>
-                <Label>Telnyx Credential ID (optional)</Label>
-                <Input
-                  placeholder="Uses global credential if empty"
-                  value={form.telnyxCredentialId}
-                  onChange={(e) => setForm({ ...form, telnyxCredentialId: e.target.value })}
-                />
-              </div>
-              <div>
-                <Label>Board-line menu digit (optional)</Label>
-                <Input
-                  placeholder="1-9 — callers press this to reach them"
-                  value={form.ivrDigit}
-                  onChange={(e) => setForm({ ...form, ivrDigit: e.target.value })}
-                />
-              </div>
-            </>
-          )}
-
           <div className="col-span-full">
             <Label>Calling regions</Label>
             <p className="mb-2 text-xs text-slate-500">
-              Which regions this user can call from in the app. Leave empty to use only the
-              provider above.
+              Which regions this user can call from. Lines and extensions are assigned
+              automatically — nothing else to configure.
             </p>
             <div className="grid gap-2 sm:grid-cols-3">
               {REGIONS.map((region) => {
@@ -517,23 +491,72 @@ export default function UsersPage() {
             </div>
           </div>
 
-          {(form.provider === 'grandstream' || form.regions.includes('uae')) && (
-            <div>
-              <Label>Wave Extension (optional)</Label>
-              <Input
-                placeholder="e.g. 1021 — uses shared extension if empty"
-                value={form.grandstreamExtension}
-                onChange={(e) => setForm({ ...form, grandstreamExtension: e.target.value })}
-              />
+          {editing && (editing.providerConfig?.sipUsername || editing.providerConfig?.telnyxNumber || editing.providerConfig?.ivrDigit) && (
+            <div className="col-span-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+              <span className="font-medium text-slate-700">Assigned automatically:</span>{' '}
+              {[
+                editing.providerConfig?.sipUsername && `UAE extension ${editing.providerConfig.sipUsername}`,
+                editing.providerConfig?.telnyxNumber && `US line ${editing.providerConfig.telnyxNumber}`,
+                editing.providerConfig?.ivrDigit && `board-line digit ${editing.providerConfig.ivrDigit}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </div>
           )}
 
-          {(form.provider === 'asterisk' || form.regions.includes('uae')) && (
+          <div className="col-span-full">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="text-xs font-medium text-slate-500 hover:text-slate-700"
+            >
+              {showAdvanced ? '▾ Hide advanced overrides' : '▸ Advanced overrides (rarely needed)'}
+            </button>
+          </div>
+
+          {showAdvanced && (
             <>
+              <div>
+                <Label>Calling Provider (legacy)</Label>
+                <Select
+                  value={form.provider}
+                  onChange={(e) => setForm({ ...form, provider: e.target.value as UserForm['provider'] })}
+                >
+                  <option value="">Auto (from regions)</option>
+                  <option value="telnyx">Telnyx (USA)</option>
+                  <option value="grandstream">Grandstream PBX (UAE)</option>
+                  <option value="native_dialer">Native Dialer (India)</option>
+                  <option value="asterisk">In-App SIP (UAE)</option>
+                </Select>
+              </div>
+              <div>
+                <Label>Telnyx Credential ID</Label>
+                <Input
+                  placeholder="Uses global credential if empty"
+                  value={form.telnyxCredentialId}
+                  onChange={(e) => setForm({ ...form, telnyxCredentialId: e.target.value })}
+                />
+              </div>
+              <div>
+                <Label>Board-line menu digit</Label>
+                <Input
+                  placeholder="1-9 — auto-assigned if empty"
+                  value={form.ivrDigit}
+                  onChange={(e) => setForm({ ...form, ivrDigit: e.target.value })}
+                />
+              </div>
+              <div>
+                <Label>Wave Extension</Label>
+                <Input
+                  placeholder="Legacy Wave app only"
+                  value={form.grandstreamExtension}
+                  onChange={(e) => setForm({ ...form, grandstreamExtension: e.target.value })}
+                />
+              </div>
               <div>
                 <Label>SIP Username</Label>
                 <Input
-                  placeholder="e.g. 2001"
+                  placeholder="Auto-assigned from the pool if empty"
                   value={form.sipUsername}
                   onChange={(e) => setForm({ ...form, sipUsername: e.target.value })}
                 />
@@ -542,7 +565,7 @@ export default function UsersPage() {
                 <Label>SIP Password</Label>
                 <Input
                   type="password"
-                  placeholder="From the Asterisk server accounts"
+                  placeholder="Auto-assigned with the extension"
                   value={form.sipPassword}
                   onChange={(e) => setForm({ ...form, sipPassword: e.target.value })}
                 />
@@ -603,6 +626,14 @@ export default function UsersPage() {
           </Button>
         </div>
       </Modal>
+    <LimitsModal
+        user={limitsFor}
+        onClose={() => setLimitsFor(null)}
+        onSaved={() => {
+          setLimitsFor(null);
+          load();
+        }}
+      />
     </div>
   );
 }
@@ -616,4 +647,104 @@ function Th({ children }: { children: React.ReactNode }) {
 }
 function Td({ children, className }: { children: React.ReactNode; className?: string }) {
   return <td className={`px-4 py-3 text-slate-600 ${className ?? ''}`}>{children}</td>;
+}
+
+const LIMIT_REGIONS: { key: string; label: string }[] = [
+  { key: 'usa', label: 'USA' },
+  { key: 'india', label: 'India' },
+  { key: 'uae', label: 'UAE' },
+];
+
+/**
+ * Per-user call limits. Blank means "use the shared limit from Settings",
+ * which is why empty fields are sent as empty rather than zero — zero would
+ * mean this person may make no calls at all.
+ */
+function LimitsModal({
+  user,
+  onClose,
+  onSaved,
+}: {
+  user: User | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const current = (user as any)?.providerConfig?.callLimits ?? {};
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(current)) next[k] = String(v ?? '');
+    setValues(next);
+    setError(null);
+  }, [user]);
+
+  if (!user) return null;
+  const regions = LIMIT_REGIONS.filter((r) => (user.regions ?? []).includes(r.key as any));
+  const shown = regions.length > 0 ? regions : LIMIT_REGIONS;
+
+  async function save() {
+    if (!user) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api(`/users/${user.id}/limits`, { method: 'PATCH', body: values });
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the limits');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal open={!!user} title={`Call limits — ${user.name}`} onClose={onClose} wide>
+      <p className="text-sm text-slate-500">
+        Leave a field blank to use the shared limit from Settings. These apply to calls this
+        person places; incoming calls are never limited.
+      </p>
+      <div className="mt-4 space-y-4">
+        {shown.map((region) => (
+          <div key={region.key}>
+            <h3 className="text-sm font-semibold text-slate-900">{region.label}</h3>
+            <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {(
+                [
+                  ['ManualDaily', 'Manual / day'],
+                  ['ManualMonthly', 'Manual / month'],
+                  ['AiDaily', 'AI / day'],
+                  ['AiMonthly', 'AI / month'],
+                ] as const
+              ).map(([suffix, label]) => {
+                const key = `${region.key}${suffix}`;
+                return (
+                  <div key={key}>
+                    <Label>{label}</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={values[key] ?? ''}
+                      placeholder="—"
+                      onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      {error && <p className="mt-3 text-sm text-rose-600">{error}</p>}
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button onClick={save} disabled={saving}>
+          {saving ? 'Saving…' : 'Save limits'}
+        </Button>
+      </div>
+    </Modal>
+  );
 }

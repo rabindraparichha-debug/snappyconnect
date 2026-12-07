@@ -38,6 +38,10 @@ dependencies:
   # Recording a voice sample for cloning, and a temp path to hold it.
   record: ^7.1.1
   path_provider: ^2.1.4
+  # "Continue with SnappyHires": the system auth sheet, and the hash for the
+  # one-time code exchange.
+  flutter_web_auth_2: ^5.1.0
+  crypto: ^3.0.7
 
 dev_dependencies:
   flutter_test:

@@ -7,6 +7,8 @@ import { DEFAULT_GREETING } from '../providers/numbers.controller';
 import { TelnyxApiService } from '../providers/telnyx-api.service';
 import { SettingsService } from '../settings/settings.service';
 import { User } from '../users/user.entity';
+import { VoicemailsService } from '../voicemails/voicemails.service';
+import { SupportLineService } from './support-line.service';
 
 /**
  * Call Control webhook for the shared board line: answers, reads a menu, and
@@ -34,7 +36,10 @@ function ringSecondsFor(user: User): number {
   return Number.isFinite(secs) && secs >= 5 && secs <= 60 ? secs : 25;
 }
 
-function decodeState(clientState?: string): { vm?: string; leg?: string } | null {
+/** How long the AI operator has to pick up before a person is rung instead. */
+const AI_ANSWER_SECONDS = 15;
+
+function decodeState(clientState?: string): { vm?: string; leg?: string; ai?: string } | null {
   if (!clientState) return null;
   try {
     return JSON.parse(Buffer.from(clientState, 'base64').toString('utf8'));
@@ -50,13 +55,23 @@ export class VoiceWebhookController {
 
   /** Legs that reached a recruiter, and legs already taking a message. */
   private readonly bridged = new Set<string>();
-  private readonly voicemailed = new Set<string>();
+  /**
+   * Callers' own legs. Only `call.initiated` says which way a call is going;
+   * `call.answered` and `call.hangup` carry no direction, so the leg is
+   * remembered here from the moment it arrives.
+   */
+  private readonly inboundLegs = new Map<string, number>();
+  /** Leg → the recruiter whose mailbox is recording, so the finished
+   * recording can be filed against the right person. */
+  private readonly voicemailed = new Map<string, { userId: string; at: number }>();
 
   constructor(
     private readonly telnyx: TelnyxApiService,
     private readonly settings: SettingsService,
     @InjectRepository(User)
     private readonly usersRepo: Repository<User>,
+    private readonly voicemails: VoicemailsService,
+    private readonly support: SupportLineService,
   ) {}
 
   @Public()
@@ -68,8 +83,20 @@ export class VoiceWebhookController {
     const callControlId: string | undefined = payload?.call_control_id;
     if (!type || !callControlId) return { received: true };
 
+    // Legs whose recording never arrived would otherwise sit here forever.
+    const staleBefore = Date.now() - 30 * 60 * 1000;
+    for (const [leg, entry] of this.voicemailed) {
+      if (entry.at < staleBefore) this.voicemailed.delete(leg);
+    }
+
     // Only inbound legs run the menu; our own transfer legs must pass through.
-    const isInbound = payload?.direction === 'incoming';
+    if (type === 'call.initiated' && payload?.direction === 'incoming') {
+      this.inboundLegs.set(callControlId, Date.now());
+    }
+    for (const [leg, at] of this.inboundLegs) {
+      if (at < staleBefore) this.inboundLegs.delete(leg);
+    }
+    const isInbound = payload?.direction === 'incoming' || this.inboundLegs.has(callControlId);
 
     try {
       switch (type) {
@@ -78,7 +105,12 @@ export class VoiceWebhookController {
           break;
 
         case 'call.answered':
-          if (isInbound) await this.playMenu(callControlId);
+          if (isInbound) {
+            // A support line with the AI operator switched on is answered by
+            // the AI; everything else gets the menu as before.
+            const handed = await this.sendToAiOperator(callControlId, payload?.from, payload?.to);
+            if (!handed) await this.playMenu(callControlId);
+          }
           break;
 
         // A recruiter picked up — the transfer succeeded, so no voicemail.
@@ -90,6 +122,29 @@ export class VoiceWebhookController {
         // so send them to that recruiter's voicemail instead of dropping them.
         case 'call.hangup': {
           const state = decodeState(payload?.client_state);
+
+          // Our state can ride on either leg's events; the leg it names is
+          // the caller's own.
+          const callersLeg = !state?.leg || state.leg === callControlId;
+
+          // The AI operator's leg ended. The caller's leg was parked rather
+          // than hung up, so decide here: end the call, or ring a person.
+          if (state?.ai && state.leg && !callersLeg) {
+            const next = await this.support.aiLegEnded(state.ai, this.bridged.has(callControlId));
+            this.bridged.delete(callControlId);
+            if (next.action === 'hangup') {
+              await this.telnyx.hangup(state.leg);
+            } else if (next.action === 'person') {
+              await this.handToPerson(state.leg, next.person, next.line);
+            }
+            break;
+          }
+
+          if (isInbound && callersLeg) {
+            this.inboundLegs.delete(callControlId);
+            await this.support.callerHungUp(callControlId);
+          }
+
           if (state?.vm && state.leg && !this.bridged.has(callControlId)) {
             const user = await this.usersRepo.findOne({ where: { id: state.vm } });
             if (user && !this.voicemailed.has(state.leg)) {
@@ -97,7 +152,36 @@ export class VoiceWebhookController {
             }
           }
           this.bridged.delete(callControlId);
-          this.voicemailed.delete(callControlId);
+          // The mapping is deliberately kept: call.recording.saved arrives
+          // after the caller hangs up, and dropping it here would leave the
+          // message with no owner. It is removed when the recording lands.
+          break;
+        }
+
+        // The message is finished and Telnyx has the audio: file it against
+        // the recruiter whose mailbox took it, then forget the leg.
+        case 'call.recording.saved': {
+          const ownerId = this.voicemailed.get(callControlId)?.userId;
+          if (ownerId) {
+            const url: string | undefined =
+              payload?.recording_urls?.mp3 ?? payload?.public_recording_urls?.mp3;
+            if (url) {
+              await this.voicemails.record({
+                userId: ownerId,
+                fromNumber: payload?.from ?? 'Unknown',
+                sourceUrl: url,
+                durationSeconds: Math.round(
+                  (payload?.recording_ended_at && payload?.recording_started_at
+                    ? (new Date(payload.recording_ended_at).getTime() -
+                        new Date(payload.recording_started_at).getTime()) / 1000
+                    : 0) || 0,
+                ),
+                externalId: payload?.recording_id ?? callControlId,
+              });
+              await this.support.noteVoicemail(callControlId, url);
+            }
+            this.voicemailed.delete(callControlId);
+          }
           break;
         }
 
@@ -119,6 +203,26 @@ export class VoiceWebhookController {
       this.logger.error(`Voice webhook ${type} failed: ${(err as Error).message}`);
     }
     return { received: true };
+  }
+
+  /**
+   * Hand the caller to the AI operator. False means the AI is off for this
+   * number or could not take the call, and the caller still needs the menu.
+   */
+  private async sendToAiOperator(callControlId: string, from?: string, to?: string): Promise<boolean> {
+    const ai = await this.support.announce(callControlId, from, { provider: 'telnyx', to });
+    if (!ai) return false;
+    // Covers the couple of seconds it takes the AI to pick up.
+    await this.telnyx.speak(callControlId, 'Please hold for a moment.');
+    const handed = await this.telnyx.transferToSip(
+      callControlId,
+      ai.sipUri,
+      { username: ai.username, password: ai.password },
+      JSON.stringify({ ai: ai.taskId, leg: callControlId }),
+      AI_ANSWER_SECONDS,
+    );
+    if (!handed) await this.support.abandon(ai.taskId);
+    return handed;
   }
 
   private async playMenu(callControlId: string): Promise<void> {
@@ -183,6 +287,27 @@ export class VoiceWebhookController {
     );
   }
 
+  /**
+   * After the AI operator: ring the team member the caller asked for by
+   * name, or the operator when nobody (or more than one person) matches.
+   */
+  private async handToPerson(callControlId: string, person?: string, boardNumber?: string) {
+    const target = person ? await this.support.findPerson(person) : null;
+    const destination = target ? destinationFor(target) : undefined;
+    if (!target || !destination) {
+      await this.transferToOperator(callControlId, boardNumber);
+      return;
+    }
+    await this.telnyx.speak(callControlId, `Connecting you to ${target.name}.`);
+    await this.telnyx.transfer(
+      callControlId,
+      destination,
+      boardNumber,
+      JSON.stringify({ vm: target.id, leg: callControlId }),
+      ringSecondsFor(target),
+    );
+  }
+
   private async routeDigit(callControlId: string, digit: string, boardNumber?: string) {
     const recruiters = await this.recruitersByDigit();
     const target = recruiters.get(digit);
@@ -218,7 +343,7 @@ export class VoiceWebhookController {
     const greeting =
       user.providerConfig?.voicemailGreeting?.trim() ||
       `You have reached ${user.name}. Please leave a message after the tone.`;
-    this.voicemailed.add(callControlId);
+    this.voicemailed.set(callControlId, { userId: user.id, at: Date.now() });
     await this.telnyx.recordVoicemail(callControlId, greeting);
   }
 
