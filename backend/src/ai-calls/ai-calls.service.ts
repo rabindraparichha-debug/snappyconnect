@@ -7,17 +7,9 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import {
-  CallDirection,
-  CallSource,
-  CallStatus,
-  CallingProvider,
-  Region,
-  Role,
-} from '../common/enums';
+import { CallDirection, CallSource, CallStatus, CallingProvider, Region, Role, isAdminRole } from '../common/enums';
 import { guessRegion } from '../common/region.util';
 import { DncService } from '../dnc/dnc.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -28,6 +20,7 @@ import { ComposeSmsDto } from './dto/compose-sms.dto';
 import { CallLimitsService } from '../calls/call-limits.service';
 import { SupportLineService } from '../calls/support-line.service';
 import { DispatchAiCallDto } from './dto/dispatch-ai-call.dto';
+import { InjectTenantRepository } from '../common/tenant-orm.module';
 
 /**
  * Voice-agent trunk keys, by region. India has no AI path (native dialer).
@@ -51,9 +44,9 @@ export class AiCallsService {
     private readonly limits: CallLimitsService,
     private readonly supportLine: SupportLineService,
     private readonly notifications: NotificationsService,
-    @InjectRepository(CallLog)
+    @InjectTenantRepository(CallLog)
     private readonly callLogsRepo: Repository<CallLog>,
-    @InjectRepository(User)
+    @InjectTenantRepository(User)
     private readonly usersRepo: Repository<User>,
     config: ConfigService,
   ) {
@@ -70,7 +63,7 @@ export class AiCallsService {
     const number = dto.phoneNumber.replace(/[\s\-().]/g, '');
     if (!number) throw new BadRequestException('phoneNumber is required');
 
-    if (this.dncService.isBlocked(number)) {
+    if (await this.dncService.isBlocked(number)) {
       throw new ForbiddenException(
         `${number} is on the Do Not Call list and cannot be dialled.`,
       );
@@ -302,7 +295,7 @@ export class AiCallsService {
       .filter((c) => {
         const log = byPlatformId.get(c.call_id);
         if (!log) return false;
-        return user.role === Role.ADMIN || log.userId === user.id;
+        return isAdminRole(user.role) || log.userId === user.id;
       })
       .map((c) => ({
         platformCallId: c.call_id,
@@ -345,7 +338,7 @@ export class AiCallsService {
 
   private async assertOwnLiveCall(user: User, platformCallId: string): Promise<void> {
     const log = await this.findByPlatformId(platformCallId);
-    if (!log || (user.role !== Role.ADMIN && log.userId !== user.id)) {
+    if (!log || (!isAdminRole(user.role) && log.userId !== user.id)) {
       throw new ForbiddenException('Not your call.');
     }
   }

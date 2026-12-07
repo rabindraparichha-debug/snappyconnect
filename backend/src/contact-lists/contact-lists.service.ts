@@ -4,9 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Role } from '../common/enums';
+import { Role, isAdminRole } from '../common/enums';
 import { User } from '../users/user.entity';
 import {
   ContactItemStatus,
@@ -20,6 +19,7 @@ import {
   UpdateContactItemDto,
   UpdateContactListDto,
 } from './dto/contact-list.dto';
+import { InjectTenantRepository } from '../common/tenant-orm.module';
 
 export interface ImportResult {
   imported: number;
@@ -31,9 +31,9 @@ export interface ImportResult {
 @Injectable()
 export class ContactListsService {
   constructor(
-    @InjectRepository(ContactList)
+    @InjectTenantRepository(ContactList)
     private readonly listsRepo: Repository<ContactList>,
-    @InjectRepository(ContactListItem)
+    @InjectTenantRepository(ContactListItem)
     private readonly itemsRepo: Repository<ContactListItem>,
   ) {}
 
@@ -42,7 +42,7 @@ export class ContactListsService {
       .createQueryBuilder('list')
       .leftJoinAndSelect('list.owner', 'owner')
       .orderBy('list.createdAt', 'DESC');
-    if (user.role !== Role.ADMIN) {
+    if (!isAdminRole(user.role)) {
       qb.where('list.ownerId = :uid', { uid: user.id });
     }
     const lists = await qb.getMany();
@@ -241,7 +241,7 @@ export class ContactListsService {
   private async getOwn(user: User, id: string): Promise<ContactList> {
     const list = await this.listsRepo.findOne({ where: { id } });
     if (!list) throw new NotFoundException('List not found');
-    if (user.role !== Role.ADMIN && list.ownerId !== user.id) {
+    if (!isAdminRole(user.role) && list.ownerId !== user.id) {
       throw new ForbiddenException('Not your list');
     }
     return list;

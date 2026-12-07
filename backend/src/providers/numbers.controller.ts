@@ -19,6 +19,7 @@ import { SettingsService } from '../settings/settings.service';
 import { User } from '../users/user.entity';
 import { AsteriskAmiService } from './asterisk-ami.service';
 import { TelnyxApiService } from './telnyx-api.service';
+import { InjectTenantRepository } from '../common/tenant-orm.module';
 
 /** {options} is replaced with the live extension list when the call comes in. */
 export const DEFAULT_GREETING =
@@ -193,7 +194,7 @@ export class NumbersController {
     private readonly telnyx: TelnyxApiService,
     private readonly settings: SettingsService,
     private readonly ami: AsteriskAmiService,
-    @InjectRepository(User)
+    @InjectTenantRepository(User)
     private readonly usersRepo: Repository<User>,
   ) {}
 

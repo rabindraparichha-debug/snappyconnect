@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { TenantOrmModule } from '../common/tenant-orm.module';
 import { ActivityModule } from '../activity/activity.module';
 import { WebhooksModule } from '../webhooks/webhooks.module';
 import { DncModule } from '../dnc/dnc.module';
@@ -7,6 +8,7 @@ import { UsersModule } from '../users/users.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ProvidersModule } from '../providers/providers.module';
 import { SettingsModule } from '../settings/settings.module';
+import { Tenant } from '../tenants/tenant.entity';
 import { SmsModule } from '../sms/sms.module';
 import { CallLog } from './call-log.entity';
 import { CallRequest } from './call-request.entity';
@@ -22,8 +24,10 @@ import { VoiceWebhookController } from './voice-webhook.controller';
 import { WebhooksController } from './webhooks.controller';
 
 @Module({
-  imports: [VoicemailsModule, 
-    TypeOrmModule.forFeature([CallLog, CallRequest, User]),
+  imports: [
+    VoicemailsModule,
+    TypeOrmModule.forFeature([CallLog, CallRequest, User, Tenant]),
+    TenantOrmModule.forFeature([CallLog, CallRequest, User]),
     ProvidersModule,
     SettingsModule,
     SmsModule,

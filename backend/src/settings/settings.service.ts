@@ -3,6 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { decryptString, encryptString } from '../common/crypto.util';
+import { TenantContext } from '../common/tenant-context';
+import { InjectTenantRepository } from '../common/tenant-orm.module';
+import { Tenant } from '../tenants/tenant.entity';
 import { Setting } from './setting.entity';
 import { KeysVaultService } from '../keys-vault/keys-vault.service';
 
@@ -19,8 +22,11 @@ export class SettingsService {
   private readonly encryptionKey: string;
 
   constructor(
-    @InjectRepository(Setting)
+    @InjectTenantRepository(Setting)
     private readonly settingsRepo: Repository<Setting>,
+    @InjectRepository(Tenant)
+    private readonly tenantsRepo: Repository<Tenant>,
+    private readonly tenantContext: TenantContext,
     config: ConfigService,
     @Optional() private readonly vault?: KeysVaultService,
   ) {
@@ -32,9 +38,42 @@ export class SettingsService {
    * keys vault (Snappy Care → Keys & health) laid over it: the vault's primary
    * TELNYX_API_KEY replaces telnyx.apiKey. The AI key is handled by AiService,
    * which tries every key in order. Nothing from the vault is ever saved.
+   *
+   * Every namespace here is a credential for infrastructure the platform owns
+   * and all tenants share — one Telnyx account, one UAE Asterisk box, one
+   * Dinstar gateway — so these are held against the platform's own ("default")
+   * tenant rather than per customer. What *is* per tenant is which numbers and
+   * lines out of that shared account each one holds.
+   *
+   * Resolving platform-level also means background work that runs at boot, with
+   * no tenant in scope, reads the same values a request does.
    */
   async getProviderSettings(key: ProviderSettingKey): Promise<Record<string, any>> {
-    const stored = await this.readStored(key);
+    return this.getPlatformProviderSettings(key);
+  }
+
+  /** What is saved against the platform tenant — never the vault's keys. */
+  private async readStored(key: ProviderSettingKey): Promise<Record<string, any>> {
+    return this.tenantContext.runUnscoped(async () => {
+      const tenantId = await this.platformTenantId();
+      if (!tenantId) return {};
+      const row = await this.settingsRepo.findOne({ where: { tenantId, key } });
+      return this.decode(row?.value);
+    });
+  }
+
+  /**
+   * Lay the platform's shared keys over the stored settings.
+   *
+   * Telnyx is one account for the whole platform, so the vault's primary key
+   * is the one that actually works; a stored copy may be stale. Applied
+   * wherever provider settings are read, including webhook and background
+   * paths, so none of them falls back to an older key.
+   */
+  private withVaultKeys(
+    key: ProviderSettingKey,
+    stored: Record<string, any>,
+  ): Record<string, any> {
     if (key === 'telnyx' && this.vault) {
       const primary = this.vault.pool('TELNYX_API_KEY')[0];
       if (primary) return { ...stored, apiKey: primary.secret };
@@ -42,12 +81,39 @@ export class SettingsService {
     return stored;
   }
 
-  /** What is saved in the database for a namespace — never the vault's keys. */
-  private async readStored(key: ProviderSettingKey): Promise<Record<string, any>> {
-    const row = await this.settingsRepo.findOne({ where: { key } });
-    if (!row) return {};
+  async getPlatformProviderSettings(key: ProviderSettingKey): Promise<Record<string, any>> {
+    return this.tenantContext.runUnscoped(async () => {
+      const tenantId = await this.platformTenantId();
+      if (!tenantId) return {};
+      const row = await this.settingsRepo.findOne({ where: { tenantId, key } });
+      return this.withVaultKeys(key, this.decode(row?.value));
+    });
+  }
+
+  private async platformTenantId(): Promise<string | null> {
+    const platform = await this.tenantsRepo.findOne({ where: { slug: 'default' } });
+    return platform?.id ?? null;
+  }
+
+  /**
+   * Provider settings for an explicitly named tenant. For callers that resolve
+   * their own tenant — provider webhooks, scheduled sends — rather than
+   * inheriting one from a signed-in user.
+   */
+  async getProviderSettingsForTenant(
+    tenantId: string,
+    key: ProviderSettingKey,
+  ): Promise<Record<string, any>> {
+    const row = await this.tenantContext.runUnscoped(() =>
+      this.settingsRepo.findOne({ where: { tenantId, key } }),
+    );
+    return this.withVaultKeys(key, this.decode(row?.value));
+  }
+
+  private decode(value?: string): Record<string, any> {
+    if (!value) return {};
     try {
-      return JSON.parse(decryptString(row.value, this.encryptionKey));
+      return JSON.parse(decryptString(value, this.encryptionKey));
     } catch {
       return {};
     }
@@ -102,13 +168,22 @@ export class SettingsService {
     }
 
     const encrypted = encryptString(JSON.stringify(next), this.encryptionKey);
-    const row = await this.settingsRepo.findOne({ where: { key } });
-    if (row) {
-      row.value = encrypted;
-      await this.settingsRepo.save(row);
-    } else {
-      await this.settingsRepo.save(this.settingsRepo.create({ key, value: encrypted }));
-    }
+    // Written against the platform tenant, to match where they are read from.
+    await this.tenantContext.runUnscoped(async () => {
+      const tenantId = await this.platformTenantId();
+      if (!tenantId) {
+        throw new BadRequestException(
+          'The platform tenant is missing, so provider settings cannot be saved.',
+        );
+      }
+      const row = await this.settingsRepo.findOne({ where: { tenantId, key } });
+      if (row) {
+        row.value = encrypted;
+        await this.settingsRepo.save(row);
+      } else {
+        await this.settingsRepo.save(this.settingsRepo.create({ tenantId, key, value: encrypted }));
+      }
+    });
     return this.getMaskedProviderSettings(key as ProviderSettingKey);
   }
 }
