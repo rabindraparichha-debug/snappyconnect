@@ -47,6 +47,13 @@ cd "$APP_DIR/backend"
 npm ci --no-audit --no-fund
 npm run build
 
+# Schema changes are applied here, before the new code starts: the app boots
+# against the database it expects, and a failed migration stops the deploy
+# instead of leaving a half-migrated database serving calls.
+echo "--- database migrations"
+cd "$APP_DIR/backend"
+npx typeorm migration:run -d dist/data-source.js
+
 echo "--- web build"
 cd "$APP_DIR/web"
 npm ci --no-audit --no-fund
