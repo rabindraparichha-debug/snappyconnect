@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, getStoredUser } from '@/lib/api';
 import type { OwnTenant } from '@/lib/types';
 import { REGION_LABELS, isPlatformOperator } from '@/lib/types';
-import { Badge, Card, EmptyState, Spinner } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, Input, Label, Spinner } from '@/components/ui';
 
 const STATUS_COPY: Record<string, { label: string; tone: string; detail: string }> = {
   active: {
@@ -165,6 +165,141 @@ export default function CompanyPage() {
           </ul>
         )}
       </Card>
+
+      <CallingAccountCard canEdit={me?.role === 'admin' || isPlatformOperator(me?.role)} />
     </div>
+  );
+}
+
+interface CallingAccount {
+  mode: 'own' | 'platform';
+  apiKey: string | null;
+  connectionId: string | null;
+  messagingProfileId: string | null;
+  fromNumber: string | null;
+}
+
+/**
+ * Which Telnyx account this company's calls and messages are billed to.
+ *
+ * While on the platform's account the usage is ours, which is how a trial
+ * works. Connecting their own account moves the bill to them — the keys are
+ * written against this company alone and never replace the platform's.
+ */
+function CallingAccountCard({ canEdit }: { canEdit: boolean }) {
+  const [account, setAccount] = useState<CallingAccount | null>(null);
+  const [form, setForm] = useState({ apiKey: '', connectionId: '', messagingProfileId: '', fromNumber: '' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<CallingAccount>('/tenants/me/calling-account');
+      setAccount(data);
+      setForm({
+        apiKey: '',
+        connectionId: data.connectionId ?? '',
+        messagingProfileId: data.messagingProfileId ?? '',
+        fromNumber: data.fromNumber ?? '',
+      });
+    } catch {
+      setAccount(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function save() {
+    if (!form.apiKey.trim()) return;
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      await api('/tenants/me/calling-account', { method: 'PUT', body: form });
+      setSaved(true);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not connect that account');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!account) return null;
+  const onTrial = account.mode === 'platform';
+
+  return (
+    <Card className="mt-6 p-5">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-slate-700">Calling account</h3>
+        <span
+          className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
+            onTrial
+              ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+              : 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+          }`}
+        >
+          {onTrial ? 'Trial — billed to the platform' : 'Your own Telnyx account'}
+        </span>
+      </div>
+      <p className="mb-4 mt-1 text-xs text-slate-500">
+        {onTrial
+          ? 'Calls and messages currently run on the platform’s Telnyx account, so usage is free while you evaluate. Connect your own account to go live — you are then billed by Telnyx directly, and your numbers and sending reputation are your own.'
+          : 'Calls, messages and number purchases run on your own Telnyx account and are billed to you by Telnyx. Replace the key below to rotate it.'}
+      </p>
+
+      {!canEdit ? (
+        <p className="text-sm text-slate-500">An administrator can connect a calling account here.</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <Label>Telnyx API key</Label>
+            <Input
+              type="password"
+              autoComplete="off"
+              placeholder={account.apiKey ? `Saved (${account.apiKey})` : 'KEY017…'}
+              value={form.apiKey}
+              onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+            />
+          </div>
+          <div>
+            <Label>Default from number</Label>
+            <Input
+              placeholder="+15550001234"
+              value={form.fromNumber}
+              onChange={(e) => setForm({ ...form, fromNumber: e.target.value })}
+            />
+          </div>
+          <div>
+            <Label>Connection ID</Label>
+            <Input
+              value={form.connectionId}
+              onChange={(e) => setForm({ ...form, connectionId: e.target.value })}
+            />
+          </div>
+          <div>
+            <Label>Messaging profile ID</Label>
+            <Input
+              value={form.messagingProfileId}
+              onChange={(e) => setForm({ ...form, messagingProfileId: e.target.value })}
+            />
+          </div>
+          <div className="sm:col-span-2 flex items-center justify-end gap-3">
+            {saved && <span className="text-sm font-medium text-emerald-600">Connected ✓</span>}
+            {error && <span className="text-sm text-rose-600">{error}</span>}
+            <Button onClick={save} disabled={saving || !form.apiKey.trim()}>
+              {saving ? 'Connecting…' : onTrial ? 'Connect account' : 'Update key'}
+            </Button>
+          </div>
+        </div>
+      )}
+      <p className="mt-3 text-xs text-slate-400">
+        US text messaging needs its own 10DLC brand and campaign registered against whichever
+        account sends it.
+      </p>
+    </Card>
   );
 }
