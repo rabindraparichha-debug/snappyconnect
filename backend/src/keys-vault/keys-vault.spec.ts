@@ -58,7 +58,22 @@ function settingsWith(vault: KeysVaultService | undefined, rows: Record<string, 
     save: async (row: any) => { store.set(row.key, row.value); return row; },
     create: (row: any) => row,
   };
-  const svc = new SettingsService(repo as any, configOf({ SETTINGS_ENCRYPTION_KEY: encKey }), vault);
+  // Settings are tenant-scoped now: the spec supplies a platform tenant and a
+  // context that runs everything unscoped, so the vault behaviour under test
+  // is unchanged by tenancy.
+  const tenantsRepo = { findOne: async () => ({ id: 'platform-tenant', slug: 'default' }) };
+  const tenantContext = {
+    runUnscoped: <T,>(fn: () => T) => fn(),
+    run: <T,>(_state: unknown, fn: () => T) => fn(),
+    requireTenantId: () => 'platform-tenant',
+  };
+  const svc = new SettingsService(
+    repo as any,
+    tenantsRepo as any,
+    tenantContext as any,
+    configOf({ SETTINGS_ENCRYPTION_KEY: encKey }),
+    vault,
+  );
   return { svc, stored: (k: string) => JSON.parse(decryptString(store.get(k)!, encKey)) };
 }
 

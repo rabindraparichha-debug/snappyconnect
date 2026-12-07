@@ -24,7 +24,9 @@ import { CompleteRequestDto } from './dto/complete-request.dto';
 import { BulkUpdateCallsDto, LogCallDto, UpdateCallLogDto } from './dto/log-call.dto';
 import { QueryCallsDto } from './dto/query-calls.dto';
 import { SyncCallsDto } from './dto/sync-calls.dto';
+import { InjectRepository } from '@nestjs/typeorm';
 import { InjectTenantRepository } from '../common/tenant-orm.module';
+import { TenantContext } from '../common/tenant-context';
 
 @Injectable()
 export class CallsService {
@@ -43,6 +45,7 @@ export class CallsService {
     private readonly webhooksService: WebhooksService,
     private readonly dncService: DncService,
     private readonly recordings: RecordingsService,
+    private readonly tenantContext: TenantContext,
   ) {}
 
   // ---------- Initiation ----------
@@ -490,7 +493,9 @@ export class CallsService {
       return;
     }
 
-    let log = await this.callLogsRepo.findOne({ where: { externalId: legId } });
+    let log = await this.tenantContext.runUnscoped(() =>
+      this.callLogsRepo.findOne({ where: { externalId: legId } }),
+    );
     if (!log) {
       // An incoming call only reached history if the app happened to report
       // it — so a call answered from the phone's own call screen, or one that
@@ -523,7 +528,7 @@ export class CallsService {
       default:
         return;
     }
-    await this.callLogsRepo.save(log);
+    await this.tenantContext.runUnscoped(() => this.callLogsRepo.save(log));
   }
 
   /**
@@ -540,17 +545,20 @@ export class CallsService {
 
     const digits = String(to).replace(/\D/g, '');
     const owner = digits
-      ? await this.usersRepo
+      ? await this.tenantContext.runUnscoped(() => this.usersRepo
           .createQueryBuilder('user')
           .where(
             // "user" is a reserved word in Postgres: unquoted, the query is a syntax error.
             `regexp_replace(coalesce("user"."providerConfig" ->> 'telnyxNumber', ''), '\\D', '', 'g') = :digits`,
             { digits },
           )
-          .getOne()
+          .getOne())
       : null;
 
+    // Stamped with the owner's tenant explicitly: nothing in a webhook says
+    // whose call this is except the number that was dialled.
     const log = this.callLogsRepo.create({
+      tenantId: owner?.tenantId,
       userId: owner?.id ?? null,
       phoneNumber: from ?? 'Unknown',
       provider: CallingProvider.TELNYX,
@@ -560,7 +568,7 @@ export class CallsService {
       startedAt: payload.start_time ? new Date(payload.start_time) : new Date(),
       metadata: { source: 'telnyx-webhook', to },
     });
-    return this.callLogsRepo.save(log);
+    return this.tenantContext.runUnscoped(() => this.callLogsRepo.save(log));
   }
 
   /** Download a finished Telnyx recording and attach it to the call log. */
