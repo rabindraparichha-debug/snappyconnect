@@ -116,9 +116,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen">
       {/* Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-slate-200 bg-white lg:flex">
-        <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
+        <div className="flex h-16 items-center justify-between gap-2 border-b border-slate-100 px-4">
+          {/* The wordmark gives way to the icons: at this width all three
+              together are wider than the sidebar, and without this the bell
+              and its badge sat on top of the logo. */}
           <Logo />
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <ThemeToggle />
             <NotificationBell />
           </div>
@@ -163,7 +166,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </button>
             <Logo />
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3">
             <ThemeToggle />
             <NotificationBell />
           </div>
@@ -178,7 +181,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               className="absolute inset-0 h-full w-full bg-slate-900/50"
             />
             <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85%] flex-col border-r border-slate-200 bg-white shadow-xl">
-              <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
+              <div className="flex h-16 items-center justify-between gap-2 border-b border-slate-100 px-5">
                 <Logo />
                 <button
                   onClick={() => setNavOpen(false)}
