@@ -95,6 +95,12 @@ export class SettingsService {
     return hasOwnAccount(key, stored) ? stored : null;
   }
 
+  /** The platform's own tenant — the operator, not a customer. */
+  async isPlatformTenant(tenantId: string): Promise<boolean> {
+    const platformId = await this.tenantContext.runUnscoped(() => this.platformTenantId());
+    return !!platformId && platformId === tenantId;
+  }
+
   /** Whether this tenant is on its own provider account or the platform's. */
   async billingMode(tenantId: string): Promise<'own' | 'platform'> {
     const own = await this.tenantOwnProviderSettings(tenantId, 'telnyx');

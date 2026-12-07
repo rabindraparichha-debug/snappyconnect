@@ -32,6 +32,7 @@ import { BulkUpdateCallsDto, LogCallDto, UpdateCallLogDto } from './dto/log-call
 import { QueryCallsDto } from './dto/query-calls.dto';
 import { SyncCallsDto } from './dto/sync-calls.dto';
 import { CallLimitsService } from './call-limits.service';
+import { TrialAllowanceService } from './trial-allowance.service';
 import { RecordingsService } from './recordings.service';
 import { SettingsService } from '../settings/settings.service';
 
@@ -45,6 +46,7 @@ export class CallsController {
     private readonly asteriskProvider: AsteriskProvider,
     private readonly recordings: RecordingsService,
     private readonly limits: CallLimitsService,
+    private readonly trial: TrialAllowanceService,
     private readonly settings: SettingsService,
     private readonly users: UsersService,
   ) {}
@@ -74,7 +76,11 @@ export class CallsController {
 
   /** Short-lived Telnyx WebRTC token for the web/mobile dialer. */
   @Post('telnyx/token')
-  telnyxToken(@CurrentUser() user: User) {
+  async telnyxToken(@CurrentUser() user: User) {
+    // Refusing the credentials is what actually stops a spent trial: the app
+    // cannot register, so it cannot dial. A client-side check alone would be
+    // advisory.
+    await this.trial.assertAllowed(user.tenantId, 'call');
     return this.telnyxProvider.createWebRtcToken(user);
   }
 
@@ -242,8 +248,11 @@ export class CallsController {
    * limit before the candidate's phone rings, not after.
    */
   @Get('allowance')
-  allowance(@CurrentUser() user: User) {
-    return this.limits.allowance(user);
+  async allowance(@CurrentUser() user: User) {
+    return {
+      regions: await this.limits.allowance(user),
+      trial: await this.trial.usage(user.tenantId),
+    };
   }
 
   // ----- History -----
