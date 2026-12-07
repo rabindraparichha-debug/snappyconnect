@@ -21,6 +21,7 @@ const NAV = [
   { href: '/schedule', label: 'Schedule', icon: CalendarIcon, adminOnly: false },
   { href: '/sms', label: 'Messages', icon: ChatIcon, adminOnly: false },
   { href: '/voicemail', label: 'Voicemail', icon: VoicemailIcon, adminOnly: false },
+  { href: '/messaging-registration', label: 'Text Registration', icon: ChatIcon, adminOnly: true },
   { href: '/voice', label: 'My AI Voice', icon: MicIcon, adminOnly: false },
   { href: '/ai', label: 'AI Assistant', icon: SparkIcon, adminOnly: false },
   { href: '/ai-calls', label: 'AI Calls', icon: BotIcon, adminOnly: false },

@@ -18,6 +18,7 @@ import { CallLog } from '../calls/call-log.entity';
 import { User } from '../users/user.entity';
 import { ComposeSmsDto } from './dto/compose-sms.dto';
 import { CallLimitsService } from '../calls/call-limits.service';
+import { TrialAllowanceService } from '../calls/trial-allowance.service';
 import { SupportLineService } from '../calls/support-line.service';
 import { DispatchAiCallDto } from './dto/dispatch-ai-call.dto';
 import { InjectTenantRepository } from '../common/tenant-orm.module';
@@ -42,6 +43,7 @@ export class AiCallsService {
   constructor(
     private readonly dncService: DncService,
     private readonly limits: CallLimitsService,
+    private readonly trial: TrialAllowanceService,
     private readonly supportLine: SupportLineService,
     private readonly notifications: NotificationsService,
     @InjectTenantRepository(CallLog)
@@ -76,6 +78,7 @@ export class AiCallsService {
       // costs money whether or not anyone is watching the counter.
       await this.limits.assertAllowed(user, region, 'ai');
     }
+    await this.trial.assertAllowed(user.tenantId, 'call');
     if (!region || !trunk) {
       throw new BadRequestException(
         'AI calling works for USA and UAE numbers. Use +1… or a UAE format ' +

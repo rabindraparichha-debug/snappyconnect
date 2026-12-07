@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
 import { In, Not, Repository } from 'typeorm';
 import { CallingProvider, Region, Role, SmsDirection, SmsStatus, isAdminRole } from '../common/enums';
 import { toUsE164 } from '../common/phone.util';
@@ -13,6 +13,7 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 import { WebhookEvent } from '../webhooks/webhook.entity';
 import { DncService } from '../dnc/dnc.service';
 import { SettingsService } from '../settings/settings.service';
+import { TrialAllowanceService } from '../calls/trial-allowance.service';
 import { SendSmsDto } from './dto/send-sms.dto';
 import { SmsLog } from './sms-log.entity';
 import { Tenant } from '../tenants/tenant.entity';
@@ -32,6 +33,8 @@ export class SmsService {
     private readonly webhooksService: WebhooksService,
     private readonly dncService: DncService,
     private readonly settings: SettingsService,
+    @Inject(forwardRef(() => TrialAllowanceService))
+    private readonly trial: TrialAllowanceService,
     private readonly tenantContext: TenantContext,
   ) {}
 

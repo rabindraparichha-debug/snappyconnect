@@ -20,6 +20,7 @@ import { ProvidersModule } from './providers/providers.module';
 import { SeedModule } from './seed/seed.module';
 import { SettingsModule } from './settings/settings.module';
 import { SmsModule } from './sms/sms.module';
+import { MessagingRegistrationModule } from './messaging-registration/messaging-registration.module';
 import { VoicemailsModule } from './voicemails/voicemails.module';
 import { VoiceRequestsModule } from './voice-requests/voice-requests.module';
 import { ActivityModule } from './activity/activity.module';
@@ -70,6 +71,7 @@ import { KeysVaultModule } from './keys-vault/keys-vault.module';
     CallsModule,
     SmsModule,
     VoicemailsModule,
+    MessagingRegistrationModule,
     VoiceRequestsModule,
     DashboardModule,
     NotificationsModule,
