@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TenantOrmModule } from '../common/tenant-orm.module';
 import { ActivityModule } from '../activity/activity.module';
@@ -14,6 +14,7 @@ import { SmsBatchesService } from './sms-batches.service';
 import { SmsService } from './sms.service';
 import { DncModule } from '../dnc/dnc.module';
 import { SettingsModule } from '../settings/settings.module';
+import { CallsModule } from '../calls/calls.module';
 
 @Module({
   imports: [
@@ -25,6 +26,9 @@ import { SettingsModule } from '../settings/settings.module';
     WebhooksModule,
     DncModule,
     SettingsModule,
+    // Circular on purpose: calls imports sms for the follow-up text, and sms
+    // imports calls for the trial allowance.
+    forwardRef(() => CallsModule),
   ],
   controllers: [SmsBatchesController, SmsController],
   providers: [SmsService, SmsBatchesService],

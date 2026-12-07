@@ -49,6 +49,18 @@ const SECTIONS: { key: string; title: string; description: string; fields: Field
     description:
       'How many calls each person may place, per region. Leave blank for no limit. A limit set on an individual user (Users → Limits) overrides these.',
     fields: [
+      {
+        key: 'trialCalls',
+        label: 'Trial — total calls',
+        placeholder: '50',
+        hint: 'What a customer may use on the platform account before connecting their own. Blank uses 50.',
+      },
+      {
+        key: 'trialMessages',
+        label: 'Trial — total messages',
+        placeholder: '50',
+        hint: 'As above, for text messages.',
+      },
       { key: 'usaManualDaily', label: 'USA — manual per day', placeholder: 'e.g. 80' },
       { key: 'usaManualMonthly', label: 'USA — manual per month', placeholder: 'e.g. 1500' },
       { key: 'usaAiDaily', label: 'USA — AI per day', placeholder: 'e.g. 40' },

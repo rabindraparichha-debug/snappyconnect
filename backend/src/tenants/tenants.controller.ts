@@ -7,13 +7,15 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsEnum, IsString, Matches } from 'class-validator';
+import { IsEnum, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Role, TenantStatus } from '../common/enums';
+import { SettingsService } from '../settings/settings.service';
 import { User } from '../users/user.entity';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
@@ -30,11 +32,36 @@ class TenantNumberDto {
   phoneNumber: string;
 }
 
+/** Credentials for a customer's own Telnyx account. */
+class ConnectCallingAccountDto {
+  @IsString()
+  @MaxLength(200)
+  apiKey: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  connectionId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  messagingProfileId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  fromNumber?: string;
+}
+
 @ApiTags('tenants')
 @ApiBearerAuth()
 @Controller('tenants')
 export class TenantsController {
-  constructor(private readonly tenantsService: TenantsService) {}
+  constructor(
+    private readonly tenantsService: TenantsService,
+    private readonly settings: SettingsService,
+  ) {}
 
   /** Platform operator: provision a new customer. */
   @Post()
@@ -66,6 +93,42 @@ export class TenantsController {
     const tenant = await this.tenantsService.findById(user.tenantId);
     const seats = await this.tenantsService.seatUsage(user.tenantId);
     return { ...tenant, seats };
+  }
+
+  /**
+   * The calling account this customer's traffic goes through.
+   *
+   * Connecting their own Telnyx account is what moves a customer off the
+   * platform's account and onto their own bill. Scoped to the caller's own
+   * tenant and to Telnyx alone: shared infrastructure (the UAE box, the
+   * gateway) stays platform-level whoever is paying.
+   */
+  @Get('me/calling-account')
+  async callingAccount(@CurrentUser() user: User) {
+    const mode = await this.settings.billingMode(user.tenantId);
+    const shown = await this.settings.getMaskedProviderSettings('telnyx');
+    return {
+      mode,
+      apiKey: shown.apiKey ?? null,
+      connectionId: shown.connectionId ?? null,
+      messagingProfileId: shown.messagingProfileId ?? null,
+      fromNumber: shown.fromNumber ?? null,
+    };
+  }
+
+  @Put('me/calling-account')
+  @Roles(Role.ADMIN, Role.SUPER_ADMIN)
+  async connectCallingAccount(
+    @CurrentUser() user: User,
+    @Body() dto: ConnectCallingAccountDto,
+  ) {
+    await this.settings.updateProviderSettings('telnyx', {
+      apiKey: dto.apiKey,
+      connectionId: dto.connectionId,
+      messagingProfileId: dto.messagingProfileId,
+      fromNumber: dto.fromNumber,
+    });
+    return this.callingAccount(user);
   }
 
   @Get(':id')
