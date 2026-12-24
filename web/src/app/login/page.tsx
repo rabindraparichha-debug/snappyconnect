@@ -50,7 +50,7 @@ function snappyStartUrl(): string {
 }
 
 /** The shared login's hand-off: remembers the provider/brand, then bounces to our start route. */
-function preferUrl(idp?: ProviderId): string {
+function preferUrl(idp?: ProviderId | 'passkey'): string {
   const q = new URLSearchParams();
   if (idp) q.set('idp', idp);
   q.set('brand', BRAND_ID);
@@ -221,6 +221,16 @@ function SnappyMark({ size = 20 }: { size?: number }) {
   );
 }
 
+/** Key icon, same as the shared sheet's passkey button. */
+function KeyMark() {
+  return (
+    <svg aria-hidden width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="4.5" />
+      <path d="M11.2 11.2 20 20M16.5 16.5l2-2M14 14l2-2" />
+    </svg>
+  );
+}
+
 function MailMark() {
   return (
     <svg aria-hidden width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -312,7 +322,7 @@ function Sheet() {
     }
   }
 
-  function go(idp?: ProviderId) {
+  function go(idp?: ProviderId | 'passkey') {
     setError(null);
     window.location.assign(preferUrl(idp));
   }
@@ -350,13 +360,24 @@ function Sheet() {
                 {enabled === null ? (
                   <div className="h-[52px] animate-pulse rounded-full bg-[#f1f5f9] motion-reduce:animate-none" />
                 ) : (
-                  primaryProviders.map((id) => (
+                  primaryProviders.slice(0, 1).map((id) => (
                     <button key={id} type="button" onClick={() => go(id)} className={pill}>
                       <ProviderMark id={id} />
                       Continue with {PROVIDER_LABEL[id]}
                     </button>
                   ))
                 )}
+                {/* Passkeys belong to snappyhires.com, so the shared login opens its passkey step. */}
+                <button type="button" onClick={() => go('passkey')} className={pill}>
+                  <KeyMark />
+                  Sign in with a passkey
+                </button>
+                {primaryProviders.slice(1).map((id) => (
+                  <button key={id} type="button" onClick={() => go(id)} className={pill}>
+                    <ProviderMark id={id} />
+                    Continue with {PROVIDER_LABEL[id]}
+                  </button>
+                ))}
                 <button type="button" onClick={() => { setView('email'); setError(null); }} className={pill}>
                   <MailMark />
                   Continue with email
