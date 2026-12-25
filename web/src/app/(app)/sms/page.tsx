@@ -37,6 +37,12 @@ export default function SmsPage() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [newNumber, setNewNumber] = useState('');
   const [contact, setContact] = useState<ContactStatus | null>(null);
+  // True while a new message is being written: the inbox refresh must not
+  // select somebody else's conversation under it.
+  const composing = useRef(false);
+  /** A message filled in from the CRM is long: show all of it. */
+  const [longBox, setLongBox] = useState(false);
+  composing.current = composeOpen;
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -45,7 +51,9 @@ export default function SmsPage() {
       const result = await api<SmsThread[]>('/sms/threads');
       setThreads(result);
       setError(null);
-      setSelected((current) => current ?? result[0]?.phoneNumber ?? null);
+      if (!composing.current) {
+        setSelected((current) => current ?? result[0]?.phoneNumber ?? null);
+      }
     } catch (err) {
       setThreads([]);
       setError(err instanceof Error ? err.message : 'Failed to load messages');
@@ -61,6 +69,28 @@ export default function SmsPage() {
     } finally {
       setLoadingThread(false);
     }
+  }, []);
+
+  // Opened from the CRM with a message ready: /sms#to=+1…&body=…
+  // Only filled in; the user reads it and presses Send. It is in the part of
+  // the address after "#", which browsers never send to a server.
+  useEffect(() => {
+    const fill = () => {
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const to = params.get('to') ?? '';
+      if (!/^\+?\d{10,15}$/.test(to)) return;
+      window.history.replaceState(null, '', window.location.pathname);
+      composing.current = true;
+      setSelected(null);
+      setMessages([]);
+      setComposeOpen(true);
+      setNewNumber(to);
+      setDraft((params.get('body') ?? '').slice(0, 1600));
+      setLongBox(true);
+    };
+    fill();
+    window.addEventListener('hashchange', fill);
+    return () => window.removeEventListener('hashchange', fill);
   }, []);
 
   useEffect(() => {
@@ -103,7 +133,7 @@ export default function SmsPage() {
 
   async function send(e: FormEvent) {
     e.preventDefault();
-    const to = selected ?? newNumber.trim();
+    const to = composeOpen ? newNumber.trim() : selected;
     const body = draft.trim();
     if (!to || !body) return;
 
@@ -112,6 +142,7 @@ export default function SmsPage() {
     try {
       await api('/sms/send', { method: 'POST', body: { to, body } });
       setDraft('');
+      setLongBox(false);
       setComposeOpen(false);
       setNewNumber('');
       setSelected(to);
@@ -287,12 +318,24 @@ export default function SmsPage() {
 
           {(selected || composeOpen) && (
             <form onSubmit={send} className="flex gap-2 border-t border-slate-100 p-3">
-              <Input
-                placeholder="Type a message…"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                className="flex-1"
-              />
+              {longBox ? (
+                <textarea
+                  aria-label="Message"
+                  autoFocus
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  rows={4}
+                  maxLength={1600}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                />
+              ) : (
+                <Input
+                  placeholder="Type a message…"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  className="flex-1"
+                />
+              )}
               <Button type="submit" disabled={sending || !draft.trim()}>
                 {sending ? 'Sending…' : 'Send'}
               </Button>
