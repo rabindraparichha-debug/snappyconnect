@@ -5,6 +5,8 @@ import { api } from '@/lib/api';
 import { Button, Card } from '@/components/ui';
 
 interface SupportConfig {
+  /** False for a customer's admin: the support line is the platform's own. */
+  managed?: boolean;
   aiEnabled: boolean;
   uaeEnabled: boolean;
   numbers: string[];
@@ -37,6 +39,7 @@ export function SupportLineCard() {
 
   function show(next: SupportConfig) {
     setConfig(next);
+    if (next.managed === false) return;
     setAiEnabled(next.aiEnabled);
     setUaeEnabled(next.uaeEnabled);
     setNumbers(next.numbers.join('\n'));
@@ -77,6 +80,7 @@ export function SupportLineCard() {
     }
   }
 
+  if (config?.managed === false) return null;
   if (!config) {
     return error ? (
       <Card className="mt-5 p-5">
