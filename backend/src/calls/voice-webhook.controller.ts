@@ -116,10 +116,14 @@ export class VoiceWebhookController {
             // A support line with the AI operator switched on is answered by
             // the AI; everything else gets the menu as before — and the menu
             // only ever offers the tenant that owns the number dialled.
-            const handed = await this.sendToAiOperator(callControlId, payload?.from, payload?.to);
-            if (!handed) {
-              await this.playMenu(callControlId, await this.resolveTenantId(payload?.to));
-            }
+            const tenantId = await this.resolveTenantId(payload?.to);
+            const handed = await this.sendToAiOperator(
+              callControlId,
+              payload?.from,
+              payload?.to,
+              tenantId,
+            );
+            if (!handed) await this.playMenu(callControlId, tenantId);
           }
           break;
 
@@ -140,8 +144,17 @@ export class VoiceWebhookController {
           // The AI operator's leg ended. The caller's leg was parked rather
           // than hung up, so decide here: end the call, or ring a person.
           if (state?.ai && state.leg && !callersLeg) {
-            const next = await this.support.aiLegEnded(state.ai, this.bridged.has(callControlId));
+            const aiAnswered = this.bridged.has(callControlId);
             this.bridged.delete(callControlId);
+            let next: Awaited<ReturnType<SupportLineService['aiLegEnded']>>;
+            try {
+              next = await this.support.aiLegEnded(state.ai, aiAnswered);
+            } catch (err) {
+              // The caller is parked and hearing nothing: when we cannot tell
+              // what the AI decided, a person is the safe answer.
+              this.logger.error(`AI leg end could not be read: ${(err as Error).message}`);
+              next = { action: 'person' };
+            }
             if (next.action === 'hangup') {
               await this.telnyx.hangup(state.leg);
             } else if (next.action === 'person') {
@@ -149,7 +162,7 @@ export class VoiceWebhookController {
                 state.leg,
                 next.person,
                 next.line,
-                await this.resolveTenantId(next.line),
+                next.tenantId ?? (await this.resolveTenantId(next.line)),
               );
             }
             break;
@@ -231,22 +244,33 @@ export class VoiceWebhookController {
 
   /**
    * Hand the caller to the AI operator. False means the AI is off for this
-   * number or could not take the call, and the caller still needs the menu.
+   * number or could not take the call, and the caller still needs the menu —
+   * which is also the answer to anything going wrong on the way.
    */
-  private async sendToAiOperator(callControlId: string, from?: string, to?: string): Promise<boolean> {
-    const ai = await this.support.announce(callControlId, from, { provider: 'telnyx', to });
-    if (!ai) return false;
-    // Covers the couple of seconds it takes the AI to pick up.
-    await this.telnyx.speak(callControlId, 'Please hold for a moment.');
-    const handed = await this.telnyx.transferToSip(
-      callControlId,
-      ai.sipUri,
-      { username: ai.username, password: ai.password },
-      JSON.stringify({ ai: ai.taskId, leg: callControlId }),
-      AI_ANSWER_SECONDS,
-    );
-    if (!handed) await this.support.abandon(ai.taskId);
-    return handed;
+  private async sendToAiOperator(
+    callControlId: string,
+    from: string | undefined,
+    to: string | undefined,
+    tenantId: string | null,
+  ): Promise<boolean> {
+    try {
+      const ai = await this.support.announce(callControlId, from, { provider: 'telnyx', to, tenantId });
+      if (!ai) return false;
+      // Covers the couple of seconds it takes the AI to pick up.
+      await this.telnyx.speak(callControlId, 'Please hold for a moment.');
+      const handed = await this.telnyx.transferToSip(
+        callControlId,
+        ai.sipUri,
+        { username: ai.username, password: ai.password },
+        JSON.stringify({ ai: ai.taskId, leg: callControlId }),
+        AI_ANSWER_SECONDS,
+      );
+      if (!handed) await this.support.abandon(ai.taskId).catch(() => undefined);
+      return handed;
+    } catch (err) {
+      this.logger.warn(`AI operator hand-over failed, using the menu: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   private async playMenu(callControlId: string, tenantId: string | null): Promise<void> {
@@ -328,7 +352,7 @@ export class VoiceWebhookController {
     boardNumber?: string,
     tenantId?: string | null,
   ) {
-    const target = person ? await this.support.findPerson(person) : null;
+    const target = person ? await this.support.findPerson(person, tenantId) : null;
     const destination = target ? destinationFor(target) : undefined;
     if (!target || !destination) {
       await this.transferToOperator(callControlId, boardNumber, tenantId);

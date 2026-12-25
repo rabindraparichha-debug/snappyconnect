@@ -1,13 +1,16 @@
 #!/bin/bash
 # Put the AI operator in front of calls to the UAE SIM.
 #
-# Calls from the Dubai office PBX arrive in the `from-ucm` context and today
-# ring every recruiter (ring group 6000). This rewrites that one rule: the
+# Calls from the Dubai office PBX arrive in the `from-ucm` context and used to
+# ring every recruiter (ring group 6000). This replaces that one rule: the
 # dialplan asks SnappyConnect whether the AI should take the call, dials the
 # voice platform's bridge for it, and when that leg ends asks again what to
-# do with the caller: hang up, ring one extension, or ring everyone as before.
-# SnappyConnect answers "" when the AI is off or unavailable, so the old
-# behaviour is the fallback at every step.
+# do with the caller: hang up, ring one extension, or ring everyone.
+#
+# Whatever goes wrong, the caller rings people. `curl -f` turns any error
+# from SnappyConnect into an empty reply, and only a reply shaped exactly
+# "sup-…,<digits>" is taken as a call reference; anything else is the old
+# ring-everyone rule, untouched.
 #
 # Run on the VPS as root:  bash /opt/snappyconnect/asterisk-support-line.sh
 # Needs ASTERISK_SUPPORT_KEY in /opt/snappyconnect/backend/.env (the same
@@ -46,27 +49,34 @@ PY
 cat >> "$EXT" << BLOCK
 
 ; ---- support line (AI operator) ----------------------------------------
-; Added by asterisk-support-line.sh. SnappyConnect decides; "" means the AI
-; is off, so the caller rings everyone exactly as before.
+; Added by asterisk-support-line.sh. SnappyConnect decides. An empty or
+; unexpected reply means the AI is off or unreachable, and the caller rings
+; everyone exactly as before.
 exten => _X.,1,NoOp(Inbound \${EXTEN} from \${CALLERID(num)})
  same => n,Set(CALLER=\${FILTER(0-9+,\${CALLERID(num)})})
- same => n,Set(SUPPORT=\${SHELL(curl -s -m 4 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "caller=\${CALLER}" --data-urlencode "line=\${EXTEN}" --data-urlencode "channel=\${UNIQUEID}" ${API}/announce)})
+ ; 7 s: longer than SnappyConnect waits for the voice platform, so it always answers first
+ same => n,Set(SUPPORT=\${SHELL(curl -sf -m 7 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "caller=\${CALLER}" --data-urlencode "line=\${EXTEN}" --data-urlencode "channel=\${UNIQUEID}" ${API}/announce)})
  same => n,GotoIf(\$["\${SUPPORT}" = ""]?ring)
  same => n,Set(ARRAY(TASK,REF)=\${SUPPORT})
+ same => n,GotoIf(\$["\${TASK:0:4}" != "sup-"]?ring)
  same => n,GotoIf(\$["\${REF}" = ""]?ring)
- same => n,Answer()
- ; g: carry on here when the AI leg hangs up; r: ringback while it connects
+ same => n,GotoIf(\$["\${FILTER(0-9,\${REF})}" != "\${REF}"]?ring)
+ ; g: carry on here when the AI leg hangs up; r: ringing while it connects
  same => n,Dial(PJSIP/livekit/sip:\${REF}@${BRIDGE},20,gr)
- same => n,Set(NEXT=\${SHELL(curl -s -m 4 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "status=\${DIALSTATUS}" ${API}/after/\${TASK})})
+ same => n,Set(NEXT=\${SHELL(curl -sf -m 5 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "status=\${DIALSTATUS}" ${API}/after/\${TASK})})
  same => n,GotoIf(\$["\${NEXT}" = "hangup"]?bye)
- same => n,GotoIf(\$["\${NEXT:0:6}" = "exten:"]?person)
+ same => n,GotoIf(\$["\${NEXT:0:6}" != "exten:"]?everyone)
+ same => n,GotoIf(\$["\${NEXT:6}" = ""]?everyone)
+ same => n,GotoIf(\$["\${FILTER(0-9,\${NEXT:6})}" != "\${NEXT:6}"]?everyone)
+ ; the caller has already spoken to the AI, so they hear ringing (r), not silence
+ same => n,Dial(PJSIP/\${NEXT:6},45,r)
+ same => n(everyone),Dial(Local/6000@from-ucm/n,45,r)
+ same => n,Hangup()
  same => n(ring),Goto(from-ucm,6000,1)
- same => n(person),Dial(PJSIP/\${NEXT:6},45)
- same => n,Goto(from-ucm,6000,1)
  same => n(bye),Hangup()
 ; the caller's own leg is gone, whichever step it was at
 exten => h,1,GotoIf(\$["\${TASK}" = ""]?done)
- same => n,Set(IGNORE=\${SHELL(curl -s -m 4 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "channel=\${UNIQUEID}" ${API}/ended)})
+ same => n,Set(IGNORE=\${SHELL(curl -sf -m 4 -X POST -H "X-Support-Key: ${KEY}" --data-urlencode "channel=\${UNIQUEID}" ${API}/ended)})
  same => n(done),NoOp()
 ; ---- end support line ----
 BLOCK

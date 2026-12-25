@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Body,
   Controller,
   Delete,
@@ -19,6 +20,7 @@ import { SettingsService } from '../settings/settings.service';
 import { User } from '../users/user.entity';
 import { AsteriskAmiService } from './asterisk-ami.service';
 import { TelnyxApiService } from './telnyx-api.service';
+import { TenantContext } from '../common/tenant-context';
 import { InjectTenantRepository } from '../common/tenant-orm.module';
 
 /** {options} is replaced with the live extension list when the call comes in. */
@@ -196,6 +198,7 @@ export class NumbersController {
     private readonly ami: AsteriskAmiService,
     @InjectTenantRepository(User)
     private readonly usersRepo: Repository<User>,
+    private readonly tenantContext: TenantContext,
   ) {}
 
   /** Every number on the account with what it is used for. */
@@ -359,13 +362,25 @@ export class NumbersController {
 
   // ----- Support line (AI operator first, then a person) -----
 
+  /**
+   * The support line runs on the platform's own numbers and its Dubai PBX, so
+   * only the platform's admins see or change it. A customer's admin gets
+   * `managed: false` and nothing else — not our greeting or what the AI knows.
+   */
+  private async supportIsOurs(): Promise<boolean> {
+    const tenantId = this.tenantContext.tenantId;
+    return !tenantId || (await this.settings.isPlatformTenant(tenantId));
+  }
+
   @Get('support')
   async support() {
+    if (!(await this.supportIsOurs())) return { managed: false };
     const [support, telnyx] = await Promise.all([
       this.settings.getProviderSettings('support'),
       this.settings.getProviderSettings('telnyx'),
     ]);
     return {
+      managed: true,
       aiEnabled: Boolean(support.aiEnabled),
       uaeEnabled: Boolean(support.uaeEnabled),
       numbers: Array.isArray(support.numbers) ? support.numbers : [],
@@ -381,6 +396,9 @@ export class NumbersController {
 
   @Post('support')
   async updateSupport(@Body() dto: SupportSettingsDto) {
+    if (!(await this.supportIsOurs())) {
+      throw new ForbiddenException('The support line is run by the platform.');
+    }
     await this.settings.updateProviderSettings('support', {
       ...(dto.aiEnabled !== undefined ? { aiEnabled: dto.aiEnabled } : {}),
       ...(dto.uaeEnabled !== undefined ? { uaeEnabled: dto.uaeEnabled } : {}),

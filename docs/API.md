@@ -215,7 +215,17 @@ platform's bridge for the call, and asks `.../after/{taskId}` what to do with th
 caller once the AI leg ends: `hangup`, `exten:2001` (the person asked for, or
 the operator's UAE extension) or `ring` (everyone, as before). An empty answer
 at any step means the old behaviour. The PBX authenticates with
-`X-Support-Key` = `ASTERISK_SUPPORT_KEY`.
+`X-Support-Key` = `ASTERISK_SUPPORT_KEY`. The dialplan only acts on a
+reply shaped exactly `sup-…,<digits>`; an error from SnappyConnect is an empty
+reply to it (`curl -f`), so the caller rings people whatever went wrong.
+
+Each support call belongs to one tenant: the one that owns the number dialled,
+or the platform's own for the shared board line and the Dubai PBX. The call
+log is stamped with it, the AI is only offered that tenant's people, a caller
+asking for a name can only reach someone in it, and the `support.call.*`
+events go only to that tenant's webhook subscribers. The support-line
+settings themselves are the platform's: a customer's admin gets
+`{ "managed": false }` from `GET /numbers/support`.
 
 Three events follow one call, each carrying the whole call so far (treat
 `data.id` as the key and merge):
