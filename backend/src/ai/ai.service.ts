@@ -45,8 +45,9 @@ export class AiService {
    * A vault key with config.model set uses that model; one without keeps the
    * code's (Settings → AI Assistant model, else gpt-4o-mini).
    * Claude (vault ANTHROPIC_API_KEY) sits between custom_llm and OpenAI — see chat().
+   * `gateway` is the all-in-one key (vault BACKUP_API_KEY): the last resort.
    */
-  private async endpoints(): Promise<{ custom: Endpoint[]; openAi: Endpoint[] }> {
+  private async endpoints(): Promise<{ custom: Endpoint[]; openAi: Endpoint[]; gateway: Endpoint[] }> {
     const settings = await this.settingsService.getProviderSettings('ai' as any);
     const storedBase = settings?.baseUrl || 'https://api.openai.com/v1';
     const storedModel = settings?.model || 'gpt-4o-mini';
@@ -60,7 +61,12 @@ export class AiService {
     const openAi: Endpoint[] = [];
     for (const k of this.vault?.pool('OPENAI_API_KEY') ?? []) openAi.push({ key: k.secret, baseUrl: 'https://api.openai.com/v1', model: this.vault!.modelFor(k.secret, openAiModel) });
     if (settings?.apiKey && ![...custom, ...openAi].some((e) => e.key === settings.apiKey)) openAi.push({ key: settings.apiKey, baseUrl: storedBase, model: storedModel });
-    return { custom, openAi };
+    const gateway: Endpoint[] = [];
+    for (const k of this.vault?.pool('BACKUP_API_KEY') ?? []) {
+      const base = typeof k.config.base_url === 'string' ? k.config.base_url.replace(/\/+$/, '') : '';
+      if (base) gateway.push({ key: k.secret, baseUrl: base, model: this.vault!.modelFor(k.secret, 'all-in-one') });
+    }
+    return { custom, openAi, gateway };
   }
 
   /** Vault ANTHROPIC_API_KEY keys in dashboard order; model = the key's config.model, else claude-haiku-5-5. */
@@ -69,9 +75,9 @@ export class AiService {
   }
 
   async chat(messages: ChatMessage[]): Promise<{ reply: string }> {
-    const { custom, openAi } = await this.endpoints();
+    const { custom, openAi, gateway } = await this.endpoints();
     const claude = this.claudeKeys();
-    if (custom.length + claude.length + openAi.length === 0) {
+    if (custom.length + claude.length + openAi.length + gateway.length === 0) {
       throw new BadRequestException(
         'AI is not configured. An admin needs to add an API key in Settings → AI Assistant.',
       );
@@ -80,15 +86,23 @@ export class AiService {
     // 1. The admin's own OpenAI-compatible endpoints (custom_llm).
     const first = await this.tryOpenAiCompatible(custom, messages);
     if (first.reply !== undefined) return { reply: first.reply };
-    if (first.stop) throw new BadRequestException('AI service returned an error. Check your API key and model settings.');
+    if (first.stop && gateway.length === 0) throw new BadRequestException('AI service returned an error. Check your API key and model settings.');
 
     // 2. Claude — every Anthropic key in turn; if all fail, OpenAI takes over.
     const fromClaude = await this.tryClaude(claude, messages);
     if (fromClaude !== undefined) return { reply: fromClaude };
 
     // 3. OpenAI vault keys, then the key saved in Settings.
-    const last = await this.tryOpenAiCompatible(openAi, messages);
-    if (last.reply !== undefined) return { reply: last.reply };
+    try {
+      const last = await this.tryOpenAiCompatible(openAi, messages);
+      if (last.reply !== undefined) return { reply: last.reply };
+    } catch (err) {
+      if (gateway.length === 0) throw err; // unreachable: the gateway may still answer
+    }
+
+    // 4. The all-in-one key: our gateway tries Claude, OpenAI, Groq and our own model.
+    const backup = await this.tryOpenAiCompatible(gateway, messages);
+    if (backup.reply !== undefined) return { reply: backup.reply };
     throw new BadRequestException('AI service returned an error. Check your API key and model settings.');
   }
 

@@ -109,11 +109,11 @@ describe('wants + task names', () => {
   it('sends every name asked for, sorted, de-duplicated and URL-encoded', async () => {
     const v = new KeysVaultService(configOf({ KEYS_VAULT_TOKEN: 'spk_test', KEYS_VAULT_CACHE: cacheFile }));
     await v.fetchNow();
-    assert.ok(seen[0].url.endsWith('/api/platform-keys/v1/keys?wants=ANTHROPIC_API_KEY,OPENAI_API_KEY,TELNYX_API_KEY'));
+    assert.ok(seen[0].url.endsWith('/api/platform-keys/v1/keys?wants=ANTHROPIC_API_KEY,BACKUP_API_KEY,OPENAI_API_KEY,TELNYX_API_KEY'));
     v.key('ZED_KEY', 'own'); v.keys('A B'); v.pool('ZED_KEY');
     seen.length = 0;
     await v.fetchNow();
-    assert.ok(seen[0].url.endsWith('?wants=A%20B,ANTHROPIC_API_KEY,OPENAI_API_KEY,TELNYX_API_KEY,ZED_KEY'));
+    assert.ok(seen[0].url.endsWith('?wants=A%20B,ANTHROPIC_API_KEY,BACKUP_API_KEY,OPENAI_API_KEY,TELNYX_API_KEY,ZED_KEY'));
   });
 
   it('keeps usage per task and retries it after a failed report', async () => {
@@ -230,6 +230,24 @@ describe('Claude (vault ANTHROPIC_API_KEY)', () => {
     assert.ok(c.body.system.startsWith('You are SnappyConnect AI Assistant'));
     assert.deepEqual(c.body.messages, [{ role: 'user', content: 'hi\n\nagain' }]);
     assert.ok(c.body.max_tokens > 0);
+  });
+
+  it('asks the all-in-one key last, at the gateway, once Claude and OpenAI failed', async () => {
+    const { v, ai } = await setup([{ id: 'a1', secret: 'ant-bad' }], {});
+    const inner = (globalThis as any).fetch;
+    const order: string[] = [];
+    (globalThis as any).fetch = async (url: string, init?: any) => {
+      if (url.includes('/api/platform-keys/')) return inner(url, init);
+      const key = init.headers['x-api-key'] ?? String(init.headers.Authorization).replace('Bearer ', '');
+      order.push(`${new URL(url).host}:${key}`);
+      if (!url.startsWith('https://gw.test')) return new Response('{"error":{"message":"invalid key"}}', { status: 401 });
+      assert.equal(JSON.parse(init.body).model, 'all-in-one');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'From the gateway' } }], usage: { prompt_tokens: 5, completion_tokens: 2 } }), { status: 200 });
+    };
+    (v as any).snapshot.keys.OPENAI_API_KEY = [{ id: 'o1', provider: 'openai', label: 'O', secret: 'sk-dead', config: {} }];
+    (v as any).snapshot.keys.BACKUP_API_KEY = [{ id: 'g1', provider: 'gateway', label: 'All-in-one', secret: 'gw-key', config: { base_url: 'https://gw.test/v1' } }];
+    assert.deepEqual(await ai.chat([{ role: 'user', content: 'hi' }]), { reply: 'From the gateway' });
+    assert.deepEqual(order, ['api.anthropic.com:ant-bad', 'api.openai.com:sk-dead', 'gw.test:gw-key']);
   });
 
   it('sends anthropic-version and defaults to claude-haiku-5-5 when the key has no model', async () => {
