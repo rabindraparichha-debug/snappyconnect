@@ -50,7 +50,7 @@ export type KeyOutcome =
 
 /** USD per million tokens for the models SnappyConnect calls (published rates). */
 /** Variable names SnappyConnect's code reads from the vault even before it first asks. */
-const STATIC_WANTS = ['TELNYX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'];
+const STATIC_WANTS = ['TELNYX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'BACKUP_API_KEY'];
 
 /** The hub's task-name rule: lower-case [a-z0-9_.:-], at most 40 characters; '' when unusable. */
 export function cleanTask(task: string | undefined): string {
@@ -75,6 +75,8 @@ const PRICES: Record<string, { in: number; out: number }> = {
   'claude-haiku-5-5': { in: 0.1, out: 0.5 },
   'claude-sonnet-5-5': { in: 2, out: 10 },
   'claude-opus-5-5': { in: 4, out: 20 },
+  // The gateway picks the model per call; priced at its dearest usual one.
+  'all-in-one': { in: 0.15, out: 0.6 },
 };
 
 
